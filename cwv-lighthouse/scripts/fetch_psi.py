@@ -106,7 +106,7 @@ def fetch_psi(url, strategy, api_key=None):
 
     try:
         req = urllib.request.Request(full_url, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=300) as resp:
             data = json.loads(resp.read().decode())
             return data
     except urllib.error.HTTPError as e:
