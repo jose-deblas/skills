@@ -1,0 +1,23 @@
+{
+  "skill_name": "cwv-lighthouse",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Can you run a Lighthouse audit on https://www.wikipedia.org and give me a full report? I want to see Core Web Vitals and what I should fix first.",
+      "expected_output": "An HTML report file with mobile + desktop scores, Core Web Vitals status for LCP/INP/CLS, category score gauges, and a prioritized action table. A brief text summary of the scores and top improvement actions.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Check the performance of https://web.dev — I'm particularly interested in whether our Core Web Vitals are passing and what the biggest wins would be to improve page speed.",
+      "expected_output": "An HTML report for web.dev with clear pass/fail status on LCP, INP, CLS, performance scores for both mobile and desktop, and improvement actions ranked by impact.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "My client's site is https://www.bbc.com/news and their mobile performance seems slow. Can you analyze it and give me a prioritized list of improvements I can bring to their dev team?",
+      "expected_output": "An HTML report focused on mobile performance issues for bbc.com/news, with the action table clearly showing the highest-impact items first, along with estimated savings.",
+      "files": []
+    }
+  ]
+}
