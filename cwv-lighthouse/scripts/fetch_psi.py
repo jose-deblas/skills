@@ -9,6 +9,7 @@ API Key (optional but recommended to avoid rate limits):
     Priority order:
       1. --api-key <key>              command-line flag
       2. PAGESPEED_INSIGHTS_API_KEY   environment variable
+      3. .env file in workspace       (auto-loaded from common locations)
     Get a free key at https://console.cloud.google.com/
 
 Output:
@@ -82,6 +83,68 @@ CORE_WEB_VITALS = {
 }
 
 
+def load_dotenv():
+    """
+    Load environment variables from .env files in common workspace locations.
+    Searches (in order):
+      1. .env in the current working directory
+      2. .env in the workspace mount (Cowork mode)
+      3. .env in the user's home directory
+    Only sets variables that are NOT already set in the environment.
+    """
+    candidates = [
+        os.path.join(os.getcwd(), ".env"),
+    ]
+
+    # Cowork workspace paths — try common mount points
+    for base in [
+        "/sessions",  # Cowork sandbox sessions
+        os.path.expanduser("~"),
+    ]:
+        if os.path.isdir(base):
+            # Walk one level to find session dirs
+            if base == "/sessions":
+                try:
+                    for entry in os.listdir(base):
+                        session_dir = os.path.join(base, entry)
+                        candidates.append(os.path.join(session_dir, "mnt", "claude", ".env"))
+                        candidates.append(os.path.join(session_dir, "mnt", ".env"))
+                        candidates.append(os.path.join(session_dir, ".env"))
+                except OSError:
+                    pass
+            else:
+                candidates.append(os.path.join(base, ".env"))
+                candidates.append(os.path.join(base, "claude", ".env"))
+
+    loaded_from = None
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        # Handle KEY=VALUE and KEY="VALUE" formats
+                        if "=" in line:
+                            key, _, value = line.partition("=")
+                            key = key.strip()
+                            value = value.strip()
+                            # Remove surrounding quotes
+                            if (value.startswith('"') and value.endswith('"')) or \
+                               (value.startswith("'") and value.endswith("'")):
+                                value = value[1:-1]
+                            # Only set if not already in environment
+                            if key and key not in os.environ:
+                                os.environ[key] = value
+                if not loaded_from:
+                    loaded_from = path
+            except (IOError, OSError):
+                continue
+
+    return loaded_from
+
+
 def fetch_psi(url, strategy, api_key=None):
     params = {
         "url": url,
@@ -129,16 +192,19 @@ def extract_resource_items(audit):
     if not items:
         return []
 
-    # Figure out which keys carry useful info from the headings
-    headings = details.get("headings", [])
-    key_map = {h.get("key", ""): h.get("label", h.get("key", "")) for h in headings if h.get("key")}
-
     extracted = []
     for item in items[:15]:  # cap at 15 resources per audit
         resource = {}
 
-        # URL — try common field names
-        url = (item.get("url") or item.get("source", {}).get("url", "") if isinstance(item.get("source"), dict) else item.get("source", ""))
+        # URL — try common field names with correct precedence
+        # FIX: Previous version had operator-precedence bug that skipped item["url"]
+        url = item.get("url", "")
+        if not url:
+            source = item.get("source")
+            if isinstance(source, dict):
+                url = source.get("url", "")
+            elif isinstance(source, str):
+                url = source
         if not url and "node" in item:
             node = item["node"]
             if isinstance(node, dict):
@@ -155,7 +221,9 @@ def extract_resource_items(audit):
         resource["wasted_ms"] = wasted_ms
 
         # For table-type audits, pull extra context fields
-        for key in ["label", "description", "subItems", "name", "groupLabel"]:
+        for key in ["label", "description", "subItems", "name", "groupLabel",
+                     "cacheLifetimeMs", "cacheHitProbability", "entity",
+                     "blockingTime", "transferSize", "mainThreadTime"]:
             if key in item and item[key]:
                 resource[key] = item[key]
 
@@ -164,6 +232,58 @@ def extract_resource_items(audit):
             extracted.append(resource)
 
     return extracted
+
+
+def extract_raw_audit_details(audits, audit_ids):
+    """
+    Extract raw details from specific audits for enriched reporting.
+    This captures data from newer Lighthouse API audit names (e.g. cache-insight,
+    render-blocking-insight, third-parties-insight) alongside classic names.
+    """
+    raw_details = {}
+    for aid in audit_ids:
+        if aid in audits:
+            audit = audits[aid]
+            items = audit.get("details", {}).get("items", [])
+            raw_details[aid] = {
+                "title": audit.get("title", ""),
+                "displayValue": audit.get("displayValue", ""),
+                "score": audit.get("score"),
+                "description": audit.get("description", ""),
+                "items": items[:20],  # Keep more items for raw data
+            }
+    return raw_details
+
+
+# Audit IDs we want raw details for (both classic and new Lighthouse names)
+ENRICHED_AUDIT_IDS = [
+    # JS and CSS
+    "unused-javascript", "unused-css-rules",
+    "render-blocking-resources", "render-blocking-insight",
+    # Cache
+    "uses-long-cache-ttl", "cache-insight",
+    # Layout
+    "layout-shifts", "layout-shift-elements", "cls-culprits-insight",
+    "unsized-images",
+    # Third parties
+    "third-party-summary", "third-parties-insight",
+    # Main thread
+    "mainthread-work-breakdown", "long-tasks",
+    # Network
+    "total-byte-weight", "network-dependency-tree-insight",
+    # LCP
+    "largest-contentful-paint-element", "lcp-breakdown-insight",
+    # Fonts
+    "font-display", "font-display-insight",
+    # Deprecated / errors
+    "deprecations", "errors-in-console",
+    # DOM
+    "dom-size", "dom-size-insight",
+    # Legacy JS
+    "legacy-javascript", "legacy-javascript-insight",
+    # Accessibility hints
+    "tabindex",
+]
 
 
 def extract_metrics(psi_response, strategy):
@@ -190,10 +310,10 @@ def extract_metrics(psi_response, strategy):
                 val = numeric_value
                 good_threshold = meta["thresholds"]["good"]
                 needs_threshold = meta["thresholds"]["needs_improvement"]
-                if meta["unit"] == "score":
-                    status = "good" if val <= good_threshold else ("needs_improvement" if val <= needs_threshold else "poor")
-                else:
-                    status = "good" if val <= good_threshold else ("needs_improvement" if val <= needs_threshold else "poor")
+                status = (
+                    "good" if val <= good_threshold
+                    else ("needs_improvement" if val <= needs_threshold else "poor")
+                )
             else:
                 status = "unknown"
 
@@ -233,7 +353,6 @@ def extract_metrics(psi_response, strategy):
                     "display_value": audit.get("displayValue", ""),
                     "savings_ms": savings_ms,
                     "savings_bytes": savings_bytes,
-                    # KEY: include specific resources from this audit
                     "items": extract_resource_items(audit),
                 })
 
@@ -253,13 +372,15 @@ def extract_metrics(psi_response, strategy):
                     "score": score,
                     "display_value": audit.get("displayValue", ""),
                     "impact_score": impact_score,
-                    # KEY: include specific resources from this audit
                     "items": extract_resource_items(audit),
                 })
 
     # Sort opportunities by savings (mobile-weighted)
     opportunities.sort(key=lambda x: (-x["savings_ms"], -x["savings_bytes"]))
     diagnostics.sort(key=lambda x: -x["impact_score"])
+
+    # Extract raw audit details for enriched reporting
+    raw_audits = extract_raw_audit_details(audits, ENRICHED_AUDIT_IDS)
 
     return {
         "strategy": strategy,
@@ -270,6 +391,7 @@ def extract_metrics(psi_response, strategy):
         "field_data": field_data,
         "opportunities": opportunities,
         "diagnostics": diagnostics,
+        "raw_audits": raw_audits,
         "lighthouse_version": lhr.get("lighthouseVersion", ""),
         "user_agent": lhr.get("userAgent", ""),
     }
@@ -283,6 +405,7 @@ def main():
             "API key priority:\n"
             "  1. --api-key flag\n"
             "  2. PAGESPEED_INSIGHTS_API_KEY environment variable\n"
+            "  3. .env file in workspace folder\n"
             "Get a free key at https://console.cloud.google.com/"
         ),
     )
@@ -290,17 +413,27 @@ def main():
     parser.add_argument(
         "--api-key",
         default=None,
-        help="Google API key (optional). Falls back to PAGESPEED_INSIGHTS_API_KEY env var.",
+        help="Google API key (optional). Falls back to PAGESPEED_INSIGHTS_API_KEY env var or .env file.",
     )
     parser.add_argument("--output", default="psi_data.json", help="Output JSON file path")
     args = parser.parse_args()
 
-    # Resolve API key: CLI flag takes priority, then env var
+    # Step 1: Try to load .env file BEFORE checking env vars
+    dotenv_path = load_dotenv()
+    if dotenv_path:
+        print(f"  Loaded .env from: {dotenv_path}", file=sys.stderr)
+
+    # Step 2: Resolve API key: CLI flag → env var (possibly loaded from .env) → none
     api_key = args.api_key or os.environ.get("PAGESPEED_INSIGHTS_API_KEY")
     if api_key:
-        print("  Using API key from " + ("--api-key flag" if args.api_key else "PAGESPEED_INSIGHTS_API_KEY env var"), file=sys.stderr)
+        source = (
+            "--api-key flag" if args.api_key
+            else f"PAGESPEED_INSIGHTS_API_KEY {'(from .env)' if dotenv_path else 'env var'}"
+        )
+        print(f"  Using API key from {source}", file=sys.stderr)
     else:
         print("  No API key provided — running without one (rate limits may apply)", file=sys.stderr)
+        print("  Tip: Create a .env file with PAGESPEED_INSIGHTS_API_KEY=your_key_here", file=sys.stderr)
 
     results = {}
 

@@ -4,9 +4,10 @@ description: >
   Generates a comprehensive, self-contained HTML performance report for any URL using
   Google's PageSpeed Insights API (Lighthouse). Covers Core Web Vitals (LCP, INP, CLS),
   all Lighthouse category scores (Performance, Accessibility, Best Practices, SEO),
-  and a prioritized action plan where each item includes the specific files/resources
-  to fix — not generic advice, but exact script names, image URLs, and CSS files from
-  the actual page. Analyzes both mobile and desktop in a single run.
+  a "Top Actions" section with code-level fix examples (before/after snippets showing
+  exactly what to change), and a prioritized action plan where each item includes the
+  specific files/resources to fix — not generic advice, but exact script names, image
+  URLs, and CSS files from the actual page. Analyzes both mobile and desktop in a single run.
 
   Use this skill whenever the user asks to: audit a website's performance, check Core Web
   Vitals, run Lighthouse, analyze page speed, benchmark a URL, find performance issues,
@@ -18,9 +19,13 @@ description: >
 # CWV / Lighthouse Report Skill
 
 This skill fetches PageSpeed Insights data via Google's API and generates a self-contained
-HTML report. The defining feature: every action item in the report includes the specific
-resources (file names, URLs, sizes) from the actual page — not just "optimize images" but
-*which* images, with their URLs and sizes.
+HTML report. The defining features:
+
+1. **Top Actions with code examples** — before/after code snippets showing developers
+   exactly what to change (e.g., how to consolidate GTM tags, fix CLS with CSS, defer
+   AEM ClientLibs, configure cache headers, stagger third-party script loading).
+2. **Specific resources** — every action item names the actual files/URLs from the page,
+   not generic advice.
 
 ## What you'll produce
 
@@ -28,8 +33,10 @@ resources (file names, URLs, sizes) from the actual page — not just "optimize 
 - **Mobile + Desktop** analysis side-by-side
 - **Core Web Vitals** quick-check: LCP, INP, CLS pass/fail at a glance
 - **All Lighthouse categories**: Performance, Accessibility, Best Practices, SEO
-- **Prioritized action table** — each item shows the specific files/scripts/images to fix,
-  expandable with a "Show affected resources" button. Mobile weighted 2× desktop.
+- **🔥 Top Actions section** — the most impactful issues with code-level fix examples
+  (before/after code blocks, CSS snippets, HTML restructuring patterns)
+- **Prioritized action table** — all issues with expandable "Show affected resources"
+  buttons. Mobile weighted 2× desktop.
 
 ## Workflow
 
@@ -40,13 +47,18 @@ Normalize to a full URL (e.g. `example.com` → `https://example.com`).
 
 ### Step 2 — Fetch the data
 
-> **API key (recommended):** The script automatically reads the `PAGESPEED_INSIGHTS_API_KEY`
-> environment variable — no extra flags needed if it's set. A key avoids rate limits and is
-> free to obtain at https://console.cloud.google.com/
-> Priority: `--api-key` flag → `PAGESPEED_INSIGHTS_API_KEY` env var → no key (rate-limited)
+> **API key resolution (automatic):** The script now loads `.env` files automatically.
+> Priority: `--api-key` flag → `PAGESPEED_INSIGHTS_API_KEY` env var → `.env` file in
+> workspace → no key (rate-limited).
+>
+> The user can create a `.env` file in their workspace folder containing:
+> ```
+> PAGESPEED_INSIGHTS_API_KEY=AIzaSy...
+> ```
+> The script will find and load it automatically.
 
 ```bash
-# With env var set (preferred — no flag needed):
+# Simplest (relies on .env or env var):
 python <SKILL_DIR>/scripts/fetch_psi.py "<url>" \
   --output /tmp/psi_data.json
 
@@ -57,10 +69,14 @@ python <SKILL_DIR>/scripts/fetch_psi.py "<url>" \
 ```
 
 The script fetches both mobile and desktop (with a 1s delay between them) and saves
-structured data including the specific resources affected by each audit finding.
+structured data including:
+- Extracted opportunities and diagnostics with specific resource URLs
+- **Raw audit details** for enriched reporting (cache-insight, render-blocking-insight,
+  third-parties-insight, cls-culprits-insight, unused-javascript, mainthread-work-breakdown,
+  and more) — these power the code examples in the HTML report.
 
 If the fetch fails (rate limit, network error, invalid URL), tell the user clearly and suggest:
-1. Setting the `PAGESPEED_INSIGHTS_API_KEY` environment variable (free key from https://console.cloud.google.com/)
+1. Creating a `.env` file with `PAGESPEED_INSIGHTS_API_KEY=your_key` (free from https://console.cloud.google.com/)
 2. Waiting 60 seconds and trying again
 3. Checking the URL is publicly accessible
 
@@ -72,6 +88,15 @@ python <SKILL_DIR>/scripts/generate_report.py /tmp/psi_data.json \
 ```
 
 Use a domain slug in the filename: `https://www.example.com` → `lighthouse_report_example-com.html`
+
+The report now includes a **"🔥 Top Actions — What to Fix First"** section with:
+- Numbered, prioritized actions
+- Before/after code examples for each issue type:
+  - **Unused JS**: GTM consolidation, lazy-loading third-party widgets
+  - **CLS**: CSS fixes for layout shift culprits, reserving space, using transforms
+  - **Cache**: Apache/Nginx cache header configuration, self-hosting strategy
+  - **Main thread**: Script staggering with requestIdleCallback, Partytown for Web Workers
+  - **Render-blocking**: AEM ClientLib restructuring (critical vs deferred categories)
 
 ### Step 4 — Give a text summary IN your response
 
@@ -96,12 +121,11 @@ The summary structure (keep it concise, no headers for "Goals" or "Strengths to 
 2. **[Action title]** — [specific what]: e.g., "5 images not in WebP: hero-banner.jpg (185 KB), product-01.png (92 KB)…"
 3. ...
 
-Full report with all details: [link]
+Full report with all details and code examples: [link]
 ```
 
 The key: **be specific in the text summary too**. Pull the actual resource names from the JSON data
-(`/tmp/psi_data.json`) when writing the action items. Don't just say "optimize images" — say
-*which* images. Don't just say "eliminate render-blocking" — name the scripts.
+(`/tmp/psi_data.json`) when writing the action items.
 
 ### Where to find specific resources in the data
 
@@ -112,39 +136,49 @@ After running `fetch_psi.py`, the JSON data at `/tmp/psi_data.json` has this str
   "mobile": {
     "opportunities": [
       {
-        "id": "render-blocking-resources",
-        "title": "Eliminate render-blocking resources",
-        "savings_ms": 840,
+        "id": "unused-javascript",
+        "title": "Reduce unused JavaScript",
+        "savings_ms": 4050,
+        "savings_bytes": 1052686,
         "items": [
-          {"url": "https://example.com/style.css", "wasted_ms": 450, "total_bytes": 15000},
-          {"url": "https://example.com/analytics.js", "wasted_ms": 390, "total_bytes": 8200}
+          {"url": "https://cdn.example.com/widget.js", "wasted_bytes": 311121, "total_bytes": 460259},
+          {"url": "https://www.googletagmanager.com/gtag/js?id=G-XXX", "wasted_bytes": 102398}
         ]
       }
     ],
-    "diagnostics": [
-      {
-        "id": "uses-webp-images",
-        "title": "Serve images in next-gen formats",
+    "diagnostics": [...],
+    "raw_audits": {
+      "cache-insight": {
+        "title": "Use efficient cache lifetimes",
         "items": [
-          {"url": "https://example.com/hero.jpg", "wasted_bytes": 185000},
-          {"url": "https://example.com/product.png", "wasted_bytes": 92000}
+          {"url": "https://cdn.example.com/widget.js", "totalBytes": 460986, "cacheLifetimeMs": 0}
+        ]
+      },
+      "render-blocking-insight": {
+        "items": [
+          {"url": "https://example.com/etc.clientlibs/...", "wastedMs": 0}
+        ]
+      },
+      "third-parties-insight": {
+        "items": [
+          {"entity": {"text": "Google Tag Manager"}, "transferSize": 1180000, "blockingTime": 0}
         ]
       }
-    ]
+    }
   }
 }
 ```
 
-Read the JSON data directly (e.g. with Python or jq) to pull specific resource names into
-your text summary. This is what makes the report genuinely useful to a developer.
+The `raw_audits` field contains detailed audit data from the Lighthouse API, including
+newer audit names (e.g. `cache-insight`, `render-blocking-insight`, `cls-culprits-insight`).
+This data powers the code examples in the HTML report.
 
 ## Key things to get right
 
 **Always run both mobile and desktop** — the script handles this automatically.
 
 **Be specific, not generic.** Generic advice like "optimize images" is not useful on its own.
-Always name the specific resources when the data has them. Treat this like you're a senior
-developer who has actually looked at the page — because the API data lets you do exactly that.
+Always name the specific resources when the data has them.
 
 **Mobile is the priority.** Frame the summary around mobile first. Google uses mobile-first
 indexing. If mobile performance is significantly worse than desktop, call that out.
@@ -165,11 +199,27 @@ indexing. If mobile performance is significantly worse than desktop, call that o
 | INP | < 200ms | < 500ms | ≥ 500ms |
 | CLS | < 0.1 | < 0.25 | ≥ 0.25 |
 
-**Action types in the HTML report**:
-- 🔧 **Opportunity** — Measurable savings. The expandable "Show affected resources" reveals
-  the specific files. The savings come from the Lighthouse audit data.
+**Report sections**:
+- 🔥 **Top Actions** — The headline feature. Code-level before/after examples for the
+  highest-impact issues. Developers can copy-paste these as starting points.
+- 🔧 **Opportunity** — Measurable savings with expandable resource lists.
 - 🔍 **Diagnostic** — Issues without a direct savings estimate (e.g. excessive DOM size,
-  long main-thread tasks). Still important for reliability and responsiveness.
+  long main-thread tasks).
 
 **Impact ranking**: Opportunities are sorted by estimated ms savings, with mobile weighted 2×
 desktop (reflecting Google's mobile-first indexing signal).
+
+## .env file support
+
+The `fetch_psi.py` script automatically searches for `.env` files in these locations:
+1. Current working directory
+2. Cowork workspace mount (`/sessions/*/mnt/claude/.env`)
+3. User's home directory
+
+The `.env` file format is simple:
+```
+# PageSpeed Insights API key (free from Google Cloud Console)
+PAGESPEED_INSIGHTS_API_KEY=AIzaSy...
+```
+
+Variables already set in the environment take precedence over `.env` values.
